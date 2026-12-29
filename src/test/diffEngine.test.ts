@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeHunks, hunkId } from '../diffEngine';
+import { computeHunks, computeHunksCached, hunkId, invalidateHunkCache } from '../diffEngine';
 
 describe('computeHunks', () => {
   it('returns empty for identical content', () => {
@@ -204,5 +204,85 @@ describe('hunkId', () => {
     const swapped = computeHunks('a\nb\nc\n', 'a\ndrain()\nc\n')[0];
     assert.equal(`${shown.newStart}:${shown.newLines}`, `${swapped.newStart}:${swapped.newLines}`);
     assert.notEqual(hunkId(shown), hunkId(swapped));
+  });
+});
+
+describe('computeHunksCached', () => {
+  it('returns the same hunks as computeHunks', () => {
+    invalidateHunkCache();
+    const baseline = 'a\nb\nc\n';
+    const current = 'a\nX\nc\nd\n';
+    assert.deepEqual(computeHunksCached('/w/f1.ts', baseline, current), computeHunks(baseline, current));
+  });
+
+  it('cache hit returns the identical array instance (no re-diff)', () => {
+    invalidateHunkCache();
+    const first = computeHunksCached('/w/f2.ts', 'a\n', 'a\nb\n');
+    const second = computeHunksCached('/w/f2.ts', 'a\n', 'a\nb\n');
+    assert.equal(first, second);
+  });
+
+  it('recomputes when the current content changes', () => {
+    invalidateHunkCache();
+    const first = computeHunksCached('/w/f3.ts', 'a\n', 'a\nb\n');
+    const second = computeHunksCached('/w/f3.ts', 'a\n', 'a\nc\n');
+    assert.notEqual(first, second);
+    assert.deepEqual(second, computeHunks('a\n', 'a\nc\n'));
+  });
+
+  it('recomputes when the baseline changes', () => {
+    invalidateHunkCache();
+    const first = computeHunksCached('/w/f4.ts', 'a\n', 'a\nb\n');
+    const second = computeHunksCached('/w/f4.ts', 'x\n', 'a\nb\n');
+    assert.notEqual(first, second);
+    assert.deepEqual(second, computeHunks('x\n', 'a\nb\n'));
+  });
+
+  it('distinguishes a null baseline from an empty-string baseline', () => {
+    invalidateHunkCache();
+    const withNull = computeHunksCached('/w/f5.ts', null, 'a\n');
+    const withEmpty = computeHunksCached('/w/f5.ts', '', 'a\n');
+    // Both diff as '' vs 'a\n', but they are different review states; either way
+    // the returned hunks must be correct for the requested baseline.
+    assert.deepEqual(withNull, computeHunks(null, 'a\n'));
+    assert.deepEqual(withEmpty, computeHunks('', 'a\n'));
+  });
+
+  it('keeps entries for different files separate', () => {
+    invalidateHunkCache();
+    const a = computeHunksCached('/w/fa.ts', 'a\n', 'a\nb\n');
+    const b = computeHunksCached('/w/fb.ts', 'a\n', 'a\nb\n');
+    assert.notEqual(a, b);
+    assert.equal(computeHunksCached('/w/fa.ts', 'a\n', 'a\nb\n'), a);
+    assert.equal(computeHunksCached('/w/fb.ts', 'a\n', 'a\nb\n'), b);
+  });
+
+  it('invalidateHunkCache(file) forces a recompute for that file only', () => {
+    invalidateHunkCache();
+    const a1 = computeHunksCached('/w/f6.ts', 'a\n', 'a\nb\n');
+    const b1 = computeHunksCached('/w/f7.ts', 'a\n', 'a\nb\n');
+    invalidateHunkCache('/w/f6.ts');
+    assert.notEqual(computeHunksCached('/w/f6.ts', 'a\n', 'a\nb\n'), a1);
+    assert.equal(computeHunksCached('/w/f7.ts', 'a\n', 'a\nb\n'), b1);
+  });
+
+  it('invalidateHunkCache() clears every entry', () => {
+    invalidateHunkCache();
+    const a1 = computeHunksCached('/w/f8.ts', 'a\n', 'a\nb\n');
+    invalidateHunkCache();
+    assert.notEqual(computeHunksCached('/w/f8.ts', 'a\n', 'a\nb\n'), a1);
+  });
+
+  it('evicts the oldest entry beyond the 512-file cap', () => {
+    invalidateHunkCache();
+    const first = computeHunksCached('/w/cap0.ts', 'a\n', 'a\nb\n');
+    for (let i = 1; i <= 512; i++) {
+      computeHunksCached(`/w/cap${i}.ts`, 'a\n', 'a\nb\n');
+    }
+    // cap0 was the oldest and is evicted; the newest entry still hits
+    assert.notEqual(computeHunksCached('/w/cap0.ts', 'a\n', 'a\nb\n'), first);
+    const newest = computeHunksCached('/w/cap512.ts', 'a\n', 'a\nb\n');
+    assert.equal(computeHunksCached('/w/cap512.ts', 'a\n', 'a\nb\n'), newest);
+    invalidateHunkCache();
   });
 });

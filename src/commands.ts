@@ -4,7 +4,7 @@ import * as path from 'path';
 import { StateManager } from './stateManager';
 import { FileWatcher } from './fileWatcher';
 import { ReviewPanel } from './reviewPanel';
-import { computeHunks, hunkId } from './diffEngine';
+import { computeHunks, computeHunksCached, hunkId } from './diffEngine';
 import { normalizePath } from './pathNormalize';
 import { log } from './log';
 import { MAX_TRACKED_BYTES, isTrackableText } from './trackable';
@@ -341,7 +341,7 @@ export function acceptHunk(
   const baselineStr = fileState.baseline ?? '';
   log(`acceptHunk(${basename}): doc.scheme=${doc.uri.scheme}, doc.len=${doc.getText().length}, baseline.len=${baselineStr.length}`);
 
-  const hunks = computeHunks(fileState.baseline, doc.getText());
+  const hunks = computeHunksCached(filePath, fileState.baseline, doc.getText());
   log(`acceptHunk(${basename}): total hunks=${hunks.length}`);
   const hunk = hunks.find(h => hunkId(h) === id);
   if (!hunk) {
@@ -360,7 +360,7 @@ export function acceptHunk(
     ...baselineLines.slice(hunk.oldStart - 1 + hunk.oldLines),
   ].join('\n');
 
-  const remainingHunks = computeHunks(newBaseline, doc.getText());
+  const remainingHunks = computeHunksCached(filePath, newBaseline, doc.getText());
   log(`acceptHunk(${basename}): remainingHunks=${remainingHunks.length}`);
   if (remainingHunks.length === 0) {
     log(`acceptHunk(${basename}): last hunk, exitReviewing`);
@@ -412,7 +412,7 @@ export async function discardHunk(
   const uri = vscode.Uri.file(filePath);
   const doc = await vscode.workspace.openTextDocument(uri);
 
-  const allHunks = computeHunks(fileState.baseline, doc.getText());
+  const allHunks = computeHunksCached(filePath, fileState.baseline, doc.getText());
   log(`discardHunk(${basename}): total hunks=${allHunks.length}`);
   const hunk = allHunks.find(h => hunkId(h) === id);
   if (!hunk) {
@@ -478,7 +478,7 @@ export async function discardHunk(
     }
     log(`discardHunk(${basename}): saved, doc.scheme=${saved?.uri.scheme ?? 'N/A'}, doc.len=${saved?.getText().length ?? 'N/A'}`);
     const currentText = saved?.getText() ?? doc.getText();
-    const remainingHunks = computeHunks(fileState.baseline, currentText);
+    const remainingHunks = computeHunksCached(filePath, fileState.baseline, currentText);
     log(`discardHunk(${basename}): remainingHunks=${remainingHunks.length}`);
     if (remainingHunks.length === 0) {
       if (fileState.baseline === null && fs.existsSync(filePath)) {

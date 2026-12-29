@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { FileState } from './types';
 import { HunkwiseGit } from './hunkwiseGit';
+import { invalidateHunkCache } from './diffEngine';
 import { log } from './log';
 import { normalizePath } from './pathNormalize';
 import { isTrackableFile, readTrackable } from './trackable';
@@ -148,6 +149,7 @@ export class StateManager {
   async load(shouldIgnore?: (filePath: string, isDirectory?: boolean) => boolean): Promise<void> {
     const g = this.ensureGit();
     if (!g) return;
+    invalidateHunkCache();
 
     // Enabled state: the store exists in this workspace's private extension storage. A
     // .vscode/hunkwise directory inside the workspace (upstream layout) is never consulted.
@@ -264,6 +266,7 @@ export class StateManager {
     await g.initGit();
     const tracked = await g.listTrackedFiles();
     this.state.clear();
+    invalidateHunkCache();
     const filtered = tracked.filter(fp => !shouldIgnore?.(fp));
     await Promise.all(filtered.map(async filePath => {
       const baseline = await g.getBaseline(filePath);
@@ -353,6 +356,7 @@ export class StateManager {
     // Clone old state so the rollback has an independent snapshot
     const oldState = this.state.has(filePath) ? { ...this.state.get(filePath)! } : undefined;
     this.state.delete(filePath);
+    invalidateHunkCache(filePath);
     // Skip git removal only when we know the file had a null baseline (never stored in git).
     // If oldState is undefined (idle file, not in map) or has a real baseline, queue the removal.
     if (this._git && !(oldState !== undefined && oldState.baseline === null)) {
@@ -372,6 +376,8 @@ export class StateManager {
   renameFile(oldFilePath: string, newFilePath: string): void {
     oldFilePath = normalizePath(oldFilePath);
     newFilePath = normalizePath(newFilePath);
+    invalidateHunkCache(oldFilePath);
+    invalidateHunkCache(newFilePath);
 
     // Handle both single-file and directory renames in in-memory state.
     // For a directory rename, migrate all entries under the old prefix.
@@ -436,6 +442,7 @@ export class StateManager {
     filePath = normalizePath(filePath);
     const oldState = this.state.has(filePath) ? { ...this.state.get(filePath)! } : undefined;
     this.state.delete(filePath);
+    invalidateHunkCache(filePath);
     if (newBaseline !== undefined && newBaseline !== null) {
       if (this._git) {
         const g = this._git;
@@ -498,6 +505,7 @@ export class StateManager {
     } else {
       if (this.pruneTimer) { clearTimeout(this.pruneTimer); this.pruneTimer = undefined; }
       this.state.clear();
+      invalidateHunkCache();
       // Let queued writes finish before deleting the store underneath them
       await this.gitQueue;
       this._git?.destroyGit();
@@ -662,6 +670,7 @@ export class StateManager {
     for (const fp of this.state.keys()) {
       if (!allowedSet.has(fp) && !toRemove.includes(fp)) {
         this.state.delete(fp);
+        invalidateHunkCache(fp);
       }
     }
     if (toRemove.length > 0) {
@@ -669,6 +678,7 @@ export class StateManager {
     }
     for (const fp of toRemove) {
       this.state.delete(fp);
+      invalidateHunkCache(fp);
     }
     if (toRemove.length > 0) {
       this.gitQueue = this.gitQueue.then(() => g.removeFileBatch(toRemove)).catch(err => this.reportGitError('removing ignored files', err));
@@ -789,6 +799,7 @@ export class StateManager {
     this._useDiffEditor = false;
     this._showInlineDecorations = true;
     this.state.clear();
+    invalidateHunkCache();
     this._git = undefined;
     this.gitQueue = Promise.resolve();
   }

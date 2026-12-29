@@ -5,7 +5,7 @@ import * as path from 'path';
 const ignoreLib: ((options?: { ignoreCase?: boolean }) => import('ignore').Ignore) & typeof import('ignore') = require('ignore');
 type Ignore = import('ignore').Ignore;
 import { StateManager } from './stateManager';
-import { computeHunks } from './diffEngine';
+import { computeHunksCached } from './diffEngine';
 import { log } from './log';
 import { normalizePath } from './pathNormalize';
 import { PROTECTED_IGNORE_PATTERNS, collectExternalIgnoreRules } from './ignoreRules';
@@ -571,7 +571,7 @@ export class FileWatcher {
   }
 
   private enterReviewing(filePath: string, baseline: string | null, current: string): void {
-    const hunks = computeHunks(baseline, current);
+    const hunks = computeHunksCached(filePath, baseline, current);
     const isNew = baseline === null;
     const isDeleted = !fs.existsSync(filePath) && baseline !== null;
     // Allow 0-hunk entry for new files (null baseline) and deleted files (file gone, nothing to diff)
@@ -583,7 +583,7 @@ export class FileWatcher {
   }
 
   private recomputeHunks(filePath: string, baseline: string | null, current: string): void {
-    if (computeHunks(baseline, current).length === 0) {
+    if (computeHunksCached(filePath, baseline, current).length === 0) {
       // No diff remaining — exit reviewing.
       // For null-baseline (new) files with empty current, keep reviewing
       // so the user can still accept/discard.

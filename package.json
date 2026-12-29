@@ -3,7 +3,7 @@
   "publisher": "molon",
   "displayName": "hunkwise (hardened)",
   "description": "Per-hunk Accept/Discard for any file change. Security-hardened fork of hunkwise 0.0.29.",
-  "version": "0.0.29",
+  "version": "0.0.30",
   "license": "MIT",
   "repository": {
     "type": "git",
