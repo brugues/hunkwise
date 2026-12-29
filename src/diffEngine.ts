@@ -1,5 +1,6 @@
 import * as Diff from 'diff';
 import { createHash } from 'crypto';
+import { normalizePath } from './pathNormalize';
 
 export interface ParsedHunk {
   oldStart: number;
@@ -78,5 +79,58 @@ export function computeHunks(baseline: string | null, current: string): ParsedHu
   }
 
   return hunks;
+}
+
+// ── Memoized per-file lookup ─────────────────────────────────────────────────
+//
+// computeHunks is pure in (baseline, current), so caching by exact content can
+// never return a wrong result — the cache key IS the input. The win is that a
+// single accept/discard (or keystroke) currently re-diffs the same (baseline,
+// current) pair 3-5 times across reviewPanel, decorationManager, CodeLens and
+// the file watcher; with this cache only the first lookup pays for the diff.
+//
+// One entry per file (latest pair wins) keeps memory bounded by the number of
+// pending files, plus a hard cap as a backstop. Invalidation is only needed for
+// memory hygiene, never for correctness.
+
+interface HunkCacheEntry {
+  baseline: string | null;
+  current: string;
+  hunks: ParsedHunk[];
+}
+
+const hunkCache = new Map<string, HunkCacheEntry>();
+
+/** Backstop bound on cached files; per-file entries self-overwrite on change. */
+const MAX_CACHED_FILES = 512;
+
+/**
+ * Cached computeHunks for a file. Returns the previous result when both the
+ * baseline and the current content are unchanged (string equality), otherwise
+ * recomputes and replaces the file's entry.
+ */
+export function computeHunksCached(filePath: string, baseline: string | null, current: string): ParsedHunk[] {
+  const key = normalizePath(filePath);
+  const entry = hunkCache.get(key);
+  if (entry && entry.baseline === baseline && entry.current === current) {
+    return entry.hunks;
+  }
+  const hunks = computeHunks(baseline, current);
+  if (!hunkCache.has(key) && hunkCache.size >= MAX_CACHED_FILES) {
+    // Evict the oldest-inserted entry (Map preserves insertion order)
+    const oldest = hunkCache.keys().next().value;
+    if (oldest !== undefined) hunkCache.delete(oldest);
+  }
+  hunkCache.set(key, { baseline, current, hunks });
+  return hunks;
+}
+
+/** Drop one file's entry (path changed / file left review), or the whole cache. */
+export function invalidateHunkCache(filePath?: string): void {
+  if (filePath === undefined) {
+    hunkCache.clear();
+  } else {
+    hunkCache.delete(normalizePath(filePath));
+  }
 }
 

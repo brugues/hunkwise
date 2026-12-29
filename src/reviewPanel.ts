@@ -3,7 +3,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { StateManager } from './stateManager';
 import { FileWatcher } from './fileWatcher';
-import { computeHunks, hunkId } from './diffEngine';
+import { computeHunksCached, hunkId } from './diffEngine';
 import { log } from './log';
 import { PROTECTED_IGNORE_PATTERNS } from './ignoreRules';
 
@@ -55,6 +55,22 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView;
   private _loading: boolean = false;
 
+  // Refresh coalescing: bursts of state changes (keystrokes, watcher events, the
+  // accept/discard cascade) rebuild the panel at most once per REFRESH_DEBOUNCE_MS,
+  // and at least once per REFRESH_MAX_WAIT_MS during continuous activity. Isolated
+  // events (a click) still refresh immediately.
+  private static readonly REFRESH_DEBOUNCE_MS = 150;
+  private static readonly REFRESH_MAX_WAIT_MS = 500;
+  private refreshTimer: NodeJS.Timeout | undefined;
+  private lastRefreshAt = 0;
+
+  // Disk-content cache for pending files that are not open in an editor, keyed by
+  // (mtime, ctime, size) so an unchanged refresh does not re-read every file.
+  // Display-only: accept/discard re-resolve hunk ids against live content at click
+  // time, so a stale entry can never act on unseen content.
+  private contentCache = new Map<string, { mtimeMs: number; ctimeMs: number; size: number; content: string }>();
+  private static readonly MAX_CACHED_CONTENTS = 256;
+
   get loading(): boolean { return this._loading; }
 
   constructor(
@@ -91,6 +107,25 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
 
   refresh(): void {
     if (!this.view || this._loading) return;
+    const now = Date.now();
+    if (now - this.lastRefreshAt >= ReviewPanel.REFRESH_MAX_WAIT_MS) {
+      // Leading edge: isolated events refresh immediately
+      if (this.refreshTimer) { clearTimeout(this.refreshTimer); this.refreshTimer = undefined; }
+      this.lastRefreshAt = now;
+      this.refreshNow();
+      return;
+    }
+    // Trailing edge: coalesce the burst into one rebuild shortly after it settles
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      this.lastRefreshAt = Date.now();
+      this.refreshNow();
+    }, ReviewPanel.REFRESH_DEBOUNCE_MS);
+  }
+
+  private refreshNow(): void {
+    if (!this.view || this._loading) return;
     const state = this.buildPanelState();
     this.view.webview.postMessage({ type: 'update', state });
   }
@@ -121,18 +156,10 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
       if (fileState.status !== 'reviewing') continue;
 
       const fileExists = fs.existsSync(filePath);
-      let currentContent: string;
-      if (!fileExists) {
-        currentContent = '';
-      } else {
-        const doc = vscode.workspace.textDocuments.find(d => d.uri.fsPath === filePath);
-        currentContent = doc ? doc.getText() : '';
-        if (!doc) {
-          try { currentContent = fs.readFileSync(filePath, 'utf-8'); } catch { currentContent = ''; }
-        }
-      }
+      const currentContent = fileExists ? this.readCurrentContent(filePath) : '';
+      if (!fileExists) this.contentCache.delete(filePath);
 
-      const pendingHunks = computeHunks(fileState.baseline, currentContent);
+      const pendingHunks = computeHunksCached(filePath, fileState.baseline, currentContent);
       const isNew = fileState.baseline === null;
       const isDeleted = !fileExists && fileState.baseline !== null;
       // Show 0-hunk entries for new files (null baseline, e.g. new empty file)
@@ -185,6 +212,35 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
       totalRemoved,
       files,
     };
+  }
+
+  /**
+   * Current content of a pending file: the editor buffer when the file is open
+   * (always fresh), otherwise disk, cached by (mtime, ctime, size) so a refresh
+   * that changed nothing does not re-read every pending file from disk.
+   */
+  private readCurrentContent(filePath: string): string {
+    const doc = vscode.workspace.textDocuments.find(d => d.uri.fsPath === filePath);
+    if (doc) return doc.getText();
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(filePath);
+    } catch {
+      this.contentCache.delete(filePath);
+      return '';
+    }
+    const cached = this.contentCache.get(filePath);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.ctimeMs === st.ctimeMs && cached.size === st.size) {
+      return cached.content;
+    }
+    let content = '';
+    try { content = fs.readFileSync(filePath, 'utf-8'); } catch { content = ''; }
+    if (!this.contentCache.has(filePath) && this.contentCache.size >= ReviewPanel.MAX_CACHED_CONTENTS) {
+      const oldest = this.contentCache.keys().next().value;
+      if (oldest !== undefined) this.contentCache.delete(oldest);
+    }
+    this.contentCache.set(filePath, { mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, content });
+    return content;
   }
 
   /** Files awaiting review, as the panel lists them. */
@@ -324,7 +380,7 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
             const fileState = this.stateManager.getFile(msg.filePath);
             const doc = await vscode.window.showTextDocument(vscode.Uri.file(msg.filePath));
             if (fileState) {
-              const hunks = computeHunks(fileState.baseline, doc.document.getText());
+              const hunks = computeHunksCached(msg.filePath, fileState.baseline, doc.document.getText());
               if (hunks.length > 0) {
                 const pos = new vscode.Position(Math.max(0, hunks[0].newStart - 1), 0);
                 doc.selection = new vscode.Selection(pos, pos);
@@ -351,7 +407,7 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
             const fileState = this.stateManager.getFile(msg.filePath);
             if (fileState) {
               const doc = await vscode.window.showTextDocument(vscode.Uri.file(msg.filePath));
-              const hunk = computeHunks(fileState.baseline, doc.document.getText())
+              const hunk = computeHunksCached(msg.filePath, fileState.baseline, doc.document.getText())
                 .find(h => hunkId(h) === msg.hunkId);
               if (hunk) {
                 const pos = new vscode.Position(Math.max(0, hunk.newStart - 1), 0);
@@ -380,7 +436,7 @@ export class ReviewPanel implements vscode.WebviewViewProvider {
     );
     const editor = candidates.find(e => e.viewColumn === undefined) ?? candidates[0];
     if (fileState && editor) {
-      const hunks = computeHunks(fileState.baseline, editor.document.getText());
+      const hunks = computeHunksCached(filePath, fileState.baseline, editor.document.getText());
       const target = targetHunkId
         ? hunks.find(h => hunkId(h) === targetHunkId)
         : hunks[0];

@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { StateManager } from './stateManager';
-import { computeHunks, hunkId } from './diffEngine';
+import { computeHunksCached, hunkId } from './diffEngine';
 import { log } from './log';
 import { buildActionsHtml, buildDeletedHtml } from './insetHtml';
 
@@ -95,7 +95,7 @@ export class DecorationManager {
 
     const addedRanges: vscode.Range[] = [];
     const tabSize = editor.options.tabSize as number || 4;
-    const parsed = computeHunks(fileState.baseline, editor.document.getText());
+    const parsed = computeHunksCached(filePath, fileState.baseline, editor.document.getText());
 
     // Build the desired inset specs first
     interface InsetSpec {

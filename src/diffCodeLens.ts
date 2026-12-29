@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { StateManager } from './stateManager';
-import { computeHunks, hunkId } from './diffEngine';
+import { computeHunksCached, hunkId } from './diffEngine';
 
 export class DiffCodeLensProvider implements vscode.CodeLensProvider {
   private _onDidChangeCodeLenses = new vscode.EventEmitter<void>();
@@ -30,7 +30,7 @@ export class DiffCodeLensProvider implements vscode.CodeLensProvider {
     const fileState = this.stateManager.getFile(document.uri.fsPath);
     if (!fileState || fileState.status !== 'reviewing') return [];
 
-    const hunks = computeHunks(fileState.baseline, document.getText());
+    const hunks = computeHunksCached(document.uri.fsPath, fileState.baseline, document.getText());
     const lenses: vscode.CodeLens[] = [];
 
     for (const hunk of hunks) {
